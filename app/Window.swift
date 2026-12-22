@@ -42,7 +42,11 @@ private enum Runtime {
         let dir = URL(fileURLWithPath: path, isDirectory: true)
         guard let attr = try? FileManager.default.attributesOfItem(atPath: dir.path),
               attr[.type] as? FileAttributeType == .typeDirectory else { return nil }
-        let resolved = dir.resolvingSymlinksInPath().path
+        // Foundation abbreviates the temporary directory, while Python uses
+        // its physical path. Compare canonical paths before opening a link.
+        guard let physical = realpath(dir.path, nil) else { return nil }
+        defer { free(physical) }
+        let resolved = String(cString: physical)
         guard resolved != "/", !resolved.split(separator: "/").contains(where: {
             $0.hasPrefix(".") || $0.lowercased() == "_secure"
         }) else { return nil }
@@ -168,8 +172,13 @@ private func checkedDrop(_ data: Data?, root: String) -> String? {
           let u = URLComponents(string: text), u.scheme == "file",
           ["", "localhost"].contains(u.host?.lowercased() ?? ""),
           u.query == nil, u.fragment == nil, u.port == nil, u.user == nil, u.password == nil,
-          u.path.hasPrefix(root), !u.percentEncodedPath.lowercased().contains("%2f") else { return nil }
-    let path = String(u.path.dropFirst(root.count))
+          !u.percentEncodedPath.lowercased().contains("%2f") else { return nil }
+    var file = u.path
+    for alias in ["/tmp/", "/var/"] where file.hasPrefix(alias) && root.hasPrefix("/private" + alias) {
+        file = "/private" + file
+    }
+    guard file.hasPrefix(root) else { return nil }
+    let path = String(file.dropFirst(root.count))
     return validPath(path, forDrop: true) ? path : nil
 }
 
@@ -878,6 +887,10 @@ private func selfTest() throws {
         file.path = root + path
         return Data((file.string ?? "").utf8)
     }
+    let tmpRoot = "/private" + "/tmp/Photo Vault/"
+    let drop = Data("file:///tmp/Photo%20Vault/check.md".utf8)
+    guard checkedDrop(drop, root: tmpRoot) == "check.md",
+          checkedDrop(drop, root: root) == nil else { throw PipeFailure.invalid }
     guard droppedPath(fakeDrop(p)) == p, droppedPath(fakeDrop("顶层.md")) == "顶层.md",
           droppedPath(fakeDrop("笔记/目录/主题.md")) == "笔记/目录/主题.md",
           checkedDrop(fakeDrop(p), root: "/另一个库/") == nil,
