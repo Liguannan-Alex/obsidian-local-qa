@@ -1,0 +1,6 @@
+target-version = "py311"
+line-length = 100
+
+[lint.per-file-ignores]
+# The standard-library tests add src/ to sys.path when run with python -I.
+"tests/*.py" = ["E402"]
